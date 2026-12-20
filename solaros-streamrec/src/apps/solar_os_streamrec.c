@@ -1,5 +1,6 @@
 #include "solar_os_streamrec.h"
 
+#include <errno.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <inttypes.h>
@@ -13,6 +14,7 @@
 #include <unistd.h>
 
 #include "esp_err.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/portmacro.h"
 #include "freertos/task.h"
@@ -60,6 +62,10 @@ typedef struct {
     volatile streamrec_operation_t operation;
     volatile uint64_t bytes_written;
     volatile uint32_t started_ms;
+    uint32_t timer_minutes;
+    uint64_t timer_duration_ms;
+    uint64_t timer_started_ms;
+    bool timer_enabled;
     volatile esp_err_t worker_error;
     bool ui_started;
     bool editing_url;
@@ -99,6 +105,11 @@ static portMUX_TYPE streamrec_lock = portMUX_INITIALIZER_UNLOCKED;
 static uint32_t streamrec_now_ms(void)
 {
     return (uint32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS);
+}
+
+static uint64_t streamrec_timer_now_ms(void)
+{
+    return (uint64_t)(esp_timer_get_time() / 1000);
 }
 
 static void streamrec_set_message(const char *message)
@@ -610,6 +621,10 @@ static esp_err_t streamrec_start_recording(streamrec_state_t *app)
         return err;
     }
 
+    app->timer_started_ms = streamrec_timer_now_ms();
+    app->timer_duration_ms = (uint64_t)app->timer_minutes * 60000ULL;
+    app->timer_enabled = app->timer_minutes > 0U;
+
     portENTER_CRITICAL(&streamrec_lock);
     app->bytes_written = 0U;
     app->started_ms = streamrec_now_ms();
@@ -706,6 +721,12 @@ static void streamrec_render(streamrec_state_t *app,
         solar_os_tui_write_cell(&app->tui, 4U, 1U, cols - 2U,
                                 snapshot.message, SOLAR_OS_TUI_ATTR_NORMAL);
     }
+    if (app->timer_minutes > 0U && !app->editing_url) {
+        char timer[32];
+        snprintf(timer, sizeof(timer), "Timer: %u min", app->timer_minutes);
+        solar_os_tui_write_cell(&app->tui, 5U, 1U, cols - 2U, timer,
+                                SOLAR_OS_TUI_ATTR_NORMAL);
+    }
 
     if (app->editing_url) {
         solar_os_tui_draw_input(&app->tui, rows - 2U, 1U, cols - 2U,
@@ -720,6 +741,35 @@ static void streamrec_render(streamrec_state_t *app,
     solar_os_tui_refresh(&app->tui);
     app->last_render_ms = now;
     app->redraw = false;
+}
+
+static bool streamrec_check_timer(solar_os_context_t *ctx)
+{
+    streamrec_state_t *app = streamrec_state;
+    if (app == NULL || !app->timer_enabled || app->task == NULL) {
+        return false;
+    }
+
+    streamrec_snapshot_t snapshot;
+    streamrec_snapshot(&snapshot);
+    if (!streamrec_operation_active(snapshot.operation) ||
+        streamrec_timer_now_ms() - app->timer_started_ms <
+            app->timer_duration_ms) {
+        return false;
+    }
+
+    app->timer_enabled = false;
+    streamrec_stop_worker(app);
+    streamrec_snapshot(&snapshot);
+    if (snapshot.operation == STREAMREC_OPERATION_IDLE &&
+        snapshot.bytes_written > 0U) {
+        streamrec_set_message("Timer finished; sleep requested");
+        streamrec_render(app, ctx);
+        solar_os_context_request_sleep(ctx);
+    } else {
+        streamrec_render(app, ctx);
+    }
+    return true;
 }
 
 static void streamrec_begin_url_edit(streamrec_state_t *app)
@@ -787,13 +837,42 @@ static bool streamrec_handle_key(streamrec_state_t *app,
     return true;
 }
 
+static esp_err_t streamrec_parse_minutes(const char *text, uint32_t *minutes)
+{
+    if (text == NULL || minutes == NULL || text[0] == '\0') {
+        return ESP_ERR_INVALID_ARG;
+    }
+    char *end = NULL;
+    errno = 0;
+    const unsigned long long value = strtoull(text, &end, 10);
+    if (errno == ERANGE || end == text || *end != '\0' ||
+        value == 0U || value > UINT32_MAX) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    *minutes = (uint32_t)value;
+    return ESP_OK;
+}
+
 static esp_err_t streamrec_start(solar_os_context_t *ctx)
 {
     const int argc = solar_os_context_argc(ctx);
     const char *url = NULL;
+    uint32_t timer_minutes = 0U;
+    bool timer_option_seen = false;
     for (int i = 1; i < argc; i++) {
         const char *arg = solar_os_context_argv(ctx, i);
         if (strcmp(arg, "--tui") == 0) {
+            continue;
+        }
+        if (strcmp(arg, "--minutes") == 0) {
+            if (timer_option_seen || i + 1 >= argc) {
+                return ESP_ERR_INVALID_ARG;
+            }
+            const char *value = solar_os_context_argv(ctx, ++i);
+            if (streamrec_parse_minutes(value, &timer_minutes) != ESP_OK) {
+                return ESP_ERR_INVALID_ARG;
+            }
+            timer_option_seen = true;
             continue;
         }
         if (url != NULL) {
@@ -817,6 +896,7 @@ static esp_err_t streamrec_start(solar_os_context_t *ctx)
     if (streamrec_state == NULL) {
         return ESP_ERR_NO_MEM;
     }
+    streamrec_state->timer_minutes = timer_minutes;
     streamrec_state->task_done = true;
     streamrec_state->operation = STREAMREC_OPERATION_IDLE;
     streamrec_state->redraw = true;
@@ -918,6 +998,9 @@ static bool streamrec_event(solar_os_context_t *ctx,
     if (event->type == SOLAR_OS_EVENT_TICK) {
         streamrec_reap_finished(streamrec_state);
         if (!streamrec_state->suspended) {
+            if (streamrec_check_timer(ctx)) {
+                return true;
+            }
             streamrec_snapshot_t snapshot;
             streamrec_snapshot(&snapshot);
             const bool active = streamrec_operation_active(snapshot.operation);

@@ -10,7 +10,7 @@ Apply the patch from a SolarOS checkout, then build the `solar_term` firmware:
 
 ```sh
 cd /path/to/solar_os
-git apply /path/to/dopewarsCYD/solaros-streamrec/solaros-integration.patch
+git apply /path/to/streamrec-repo/solaros-streamrec/solaros-integration.patch
 pio run -e solar_term
 ```
 
@@ -26,13 +26,22 @@ Start with a direct stream URL:
 streamrec --tui https://example.org/radio.mp3
 ```
 
-Or start without a URL and enter one in the text editor:
+To record for a fixed number of minutes and then request sleep:
+
+```text
+streamrec --tui --minutes 30 https://example.org/radio.mp3
+```
+
+The URL can be omitted with or without a timer; enter it in the editor afterward:
 
 ```text
 streamrec --tui
+streamrec --tui --minutes 30
 ```
 
 A URL supplied on the command line starts recording immediately. Without one, the URL editor opens first.
+
+`--minutes N` accepts a positive whole number. The timer starts when recording starts. At expiry, StreamRec stops the worker, finalizes the SD file, and requests light sleep. It requests sleep only after audio has been saved successfully; if recording fails or no audio arrives, the device remains awake so the error can be inspected. The board's KEY button or RESET wakes it. Without `--minutes`, recording remains manual.
 
 | Key | Action |
 | --- | --- |
@@ -73,7 +82,7 @@ Validate the installation patch against a clean SolarOS checkout:
 
 ```sh
 git -C /path/to/solar_os apply --check \
-  /path/to/dopewarsCYD/solaros-streamrec/solaros-integration.patch
+  /path/to/streamrec-repo/solaros-streamrec/solaros-integration.patch
 ```
 
 Hardware recording and firmware compilation require the SolarOS ESP-IDF toolchain and the Waveshare board; they are not performed by the host-side test.
