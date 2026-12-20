@@ -1,3 +1,52 @@
+diff --git a/doc/manual/apps.md b/doc/manual/apps.md
+index 668b999..e83e2fa 100644
+--- a/doc/manual/apps.md
++++ b/doc/manual/apps.md
+@@ -499,6 +499,44 @@ monitoring, pause behavior, and playback path. Recorder is resumable: capture,
+ monitoring, or playback continues while its UI session is in the background,
+ and closing the app stops the worker and finalizes an active recording.
+ 
++## streamrec
++
++Text-only streaming radio recorder for SolarOS. It copies an HTTP or HTTPS
++audio stream directly to a FAT32 SD card without decoding or playing audio.
++It is intended for the Waveshare ESP32-S3-RLCD-4.2B (`solar_term` target).
++
++Usage:
++
++```text
++streamrec [--tui] [--minutes N] [URL]
++```
++
++A URL supplied on the command line starts recording immediately. Without a
++URL, the text editor opens for URL entry. Recordings are written under
++`/sdcard/streamrec/` with a `.part` suffix while active and are renamed when
++recording stops. The app requires Wi-Fi and a mounted SD card; it never falls
++back to internal flash.
++
++`--minutes N` accepts a positive whole number of minutes. The timer starts
++when recording starts. At expiry, StreamRec stops its worker, finalizes the
++recording, and requests light sleep after audio has been saved successfully.
++If recording fails or no audio arrives, the device remains awake so the error
++can be inspected. The board KEY button or RESET wakes the device. Without
++`--minutes`, recording remains manual.
++
++Controls:
++
++- `R` or `Enter` starts recording, or stops the active recording.
++- `S` or Space stops and finalizes the current file.
++- `U` edits the stream URL while stopped.
++- `Q`, Escape, or the app-exit key stops and closes StreamRec.
++
++The Content-Type header selects `.mp3`, `.aac`, `.ogg`, `.m4a`, or a generic
++`.audio` suffix. Icecast `icy-metaint` metadata is removed, including metadata
++split across network reads. The worker uses a 12 KiB internal stack, a 1 KiB
++HTTP receive buffer, and a 256-byte transmit buffer; no audio decoder or
++playback stream is opened.
++
+ ## funcgen
+ 
+ Audio-only function generator built on the shared real-time Synth service.
 diff --git a/flavors/full.toml b/flavors/full.toml
 index 79a205a..68c4cb5 100644
 --- a/flavors/full.toml
